@@ -81,15 +81,25 @@ async function main() {
 	if (Bun.argv[2] !== "login") {
 		if (!(await Bun.file(file).exists()))
 			throw Error("Kør bun sdu.ts login først.");
-		Object.assign(process.env, {
+		const { loadConfig } = await import(
+			"./packages/itslearning-mcp/src/config"
+		);
+		const { createApp } = await import("./packages/itslearning-mcp/src/app");
+		const { StdioServerTransport } = await import(
+			"@modelcontextprotocol/sdk/server/stdio.js"
+		);
+		const cfg = loadConfig({
 			ITSL_BASE_URL: baseUrl,
 			ITSL_USERNAME: username,
-			ITSL_PASSWORD: "",
+			ITSL_PASSWORD: "schema-only",
 			ITSL_CLIENT_ID: client_id,
 			DATA_DIR: dir,
 			MCP_TRANSPORT: "stdio",
 		});
-		await import("./packages/itslearning-mcp/src/server");
+		// Upstream strips empty env values. Disable password fallback before creating the app.
+		const { server, ctx } = createApp({ ...cfg, password: "" });
+		ctx.ensureReady().catch(() => {});
+		await server.connect(new StdioServerTransport());
 		return;
 	}
 	const done = Promise.withResolvers<boolean>();
