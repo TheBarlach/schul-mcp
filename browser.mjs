@@ -232,36 +232,126 @@ export async function studyLinks(page) {
 	}
 	return [...out.values()];
 }
-export async function followStudyLink(page, id) {
-	const link = (await studyLinks(page)).find((x) => x.id === id);
-	if (!link) return null;
-	const child = await page.context().newPage();
+// A listed link and the destination rendered by itslearning can have different routes.
+function destination(raw) {
+	if (!raw.startsWith(home)) return "EXTERNAL";
+	let decoded;
 	try {
+		decoded = decodeURIComponent(raw.slice(home.length));
+	} catch {
+		return "INVALID_URL";
+	}
+	if (
+		/login|oauth|saml|signin|authenticate|password|authorize|access_token|callback|openid|logout|signout|sessiontoken/i.test(
+			decoded,
+		)
+	)
+		return "LOGIN";
+	if (
+		/delete|remove|join|enrol|leave|create|edit|send|submit|download|register|toggle|save|accept|reject|unsubscribe|manage|admin|reset|attempt|activate|publish|(?:^|[/?#=&])(add|post|update|mark|start|launch|complete|move|copy)(?:[./?&#=]|$)/i.test(
+			decoded,
+		)
+	)
+		return "ACTION";
+	return "";
+}
+export async function followStudyLink(page, id, diag = {}) {
+	const fail = (reason) => {
+		diag.reason = reason;
+		return null;
+	};
+	const link = (await studyLinks(page)).find((x) => x.id === id);
+	if (!link) return fail("STALE_LINK");
+	if (destination(link.href)) return fail("BLOCKED_LINK");
+	let child,
+		blocked = "",
+		stage = "NEW_TAB",
+		status = 0;
+	try {
+		child = await page.context().newPage();
 		await child.route("**/*", (route) => {
 			const req = route.request();
-			if (
-				req.isNavigationRequest() &&
-				req.frame() === child.mainFrame() &&
-				(!studyUrl(req.url()) || req.method() !== "GET")
-			)
-				return route.abort();
+			if (req.isNavigationRequest()) {
+				let main = true;
+				try {
+					main = req.frame() === child.mainFrame();
+				} catch {}
+				if (main) {
+					const reason =
+						req.method() !== "GET" ? "NON_GET" : destination(req.url());
+					if (reason) {
+						blocked = reason;
+						return route.abort();
+					}
+				}
+			}
 			return route.fallback();
 		});
-		const response = await child.goto(link.href, {
-			waitUntil: "domcontentloaded",
-			timeout: 20000,
+		child.on("response", (res) => {
+			if (
+				res.request().resourceType() === "document" &&
+				res.frame() === child.mainFrame()
+			)
+				status = res.status();
 		});
-		if (!response?.ok() || !studyUrl(child.url())) throw Error();
+		stage = "NAVIGATION";
+		try {
+			const response = await child.goto(link.href, {
+				referer: home,
+				waitUntil: "domcontentloaded",
+				timeout: 30000,
+			});
+			if (response) status = response.status();
+		} catch (e) {
+			if (blocked) throw e;
+			// A client-side redirect can interrupt goto before DOMContentLoaded.
+			if (
+				e.name !== "TimeoutError" &&
+				!/interrupted|ERR_ABORTED/.test(e.message)
+			)
+				throw e;
+			await child
+				.waitForURL((u) => u.href.startsWith(home), {
+					waitUntil: "domcontentloaded",
+					timeout: 6000,
+				})
+				.catch(() => {});
+			if (!status || child.url() === "about:blank") throw e;
+		}
+		stage = "RENDER";
 		await child
-			.waitForLoadState("networkidle", { timeout: 3000 })
+			.waitForLoadState("networkidle", { timeout: 2500 })
 			.catch(() => {});
-		if (!studyUrl(child.url()) || !(await readFrame(child.mainFrame(), true)))
+		if (blocked || destination(child.url()) || status >= 400) throw Error();
+		await child
+			.waitForFunction(
+				() =>
+					document.body &&
+					(document.body.innerText.trim() || document.querySelector("iframe")),
+				null,
+				{ timeout: 6000 },
+			)
+			.catch(() => {});
+		if (
+			blocked ||
+			destination(child.url()) ||
+			status >= 400 ||
+			!(await readFrame(child.mainFrame(), true))
+		)
 			throw Error();
 		await child.unrouteAll();
 		return child;
-	} catch {
-		await child.close().catch(() => {});
-		return null;
+	} catch (e) {
+		const url = child?.url() || "";
+		const reason =
+			blocked ||
+			(url.startsWith("http") && destination(url)) ||
+			(status >= 400 ? "HTTP_" + status : "") ||
+			(e.name === "TimeoutError" ? "TIMEOUT" : "") ||
+			String(e.message).match(/net::(ERR_[A-Z_]+)/)?.[1] ||
+			stage;
+		if (child) await child.close().catch(() => {});
+		return fail(reason);
 	}
 }
 server.tool(
@@ -293,12 +383,15 @@ server.tool(
 	async ({ tab, id }) => {
 		const source = (await tabs()).find((t) => t.id === tab);
 		if (!source) return result("Find fanen med sdu_tabs.");
-		const child = await followStudyLink(source.page, id);
+		const diag = {};
+		const child = await followStudyLink(source.page, id, diag);
 		const target = child && (await tabs()).find((t) => t.page === child);
 		return result(
 			target
 				? "Fane " + target.id + " — " + target.title
-				: "Kunne ikke åbne siden. Tjek sdu_links igen eller åbn siden manuelt.",
+				: "SDU_FOLLOW_V2: " +
+						(diag.reason || "TAB_CHANGED") +
+						". Report this code verbatim. Do not retry the same link. For STALE_LINK refresh sdu_links. For LOGIN ask the user to sign in manually.",
 		);
 	},
 );
