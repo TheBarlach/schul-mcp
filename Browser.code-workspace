@@ -1,0 +1,4 @@
+{
+  "folders": [{"path":"."}],
+  "mcp": {"servers":{"sdu-browser":{"type":"stdio","command":"bun","args":["${workspaceFolder}/browser.mjs"]}}}
+}

@@ -10,5 +10,8 @@
     "lint": "bun run --filter '*' lint",
     "typecheck": "bun run --filter '*' typecheck",
     "test": "bun run --filter '*' test"
+  },
+  "dependencies": {
+    "playwright-core": "1.56.1"
   }
 }
