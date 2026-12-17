@@ -15,6 +15,13 @@ try {
 			r.fulfill({ contentType: "text/html", body, status });
 		if (url === home) return html('<a href="/Course/123/Overview">CCC</a>');
 		if (url === dest) return html("<h1>CCC</h1>");
+		if (mode === "hidden")
+			return html("<h1>CCC</h1><div hidden><input type=password></div>");
+		if (mode === "form") return html("<input type=password>");
+		if (mode === "late")
+			return html(
+				'<script>setTimeout(()=>document.body.innerText="CCC",1100)</script>',
+			);
 		if (mode === "error") return html("failed", 403);
 		if (mode === "login")
 			return html('<script>location.replace("/login")</script>');
@@ -46,7 +53,20 @@ try {
 		assert.equal(diag.reason, reason);
 		assert.equal(c.pages().length, 1);
 	}
-	console.log("redirect and diagnostics OK");
+	for (mode of ["hidden", "late"]) {
+		const t = await followStudyLink(p, link.id, {});
+		assert.ok(t);
+		assert.equal(await extract(t), "CCC");
+		await t.close();
+	}
+	mode = "form";
+	assert.equal(await followStudyLink(p, link.id, diag), null);
+	assert.equal(diag.reason, "LOGIN_FORM");
+	assert.equal(diag.kept, true);
+	assert.equal(await extract(c.pages()[1]), "");
+	console.log(
+		"redirect, hidden field, visible login, delayed content and diagnostics OK",
+	);
 } finally {
 	await b.close();
 }

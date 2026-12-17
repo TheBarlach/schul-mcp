@@ -51,25 +51,36 @@ function clean(s) {
 		.replace(/\S+@\S+\.\S+/g, "[mail]")
 		.replace(/[A-Za-z0-9_-]{48,}/g, "[redacted]");
 }
-async function readFrame(frame, title) {
-	if (!frame.url().startsWith(home)) return "";
+async function inspectFrame(frame, title) {
+	if (!frame.url().startsWith(home)) return { reason: "NOT_SDU" };
 	return frame
 		.evaluate((title) => {
+			if (location.origin !== "https://sdu.itslearning.com")
+				return { reason: "NOT_SDU" };
 			if (
-				location.origin !== "https://sdu.itslearning.com" ||
 				/login|oauth|saml|signin|authenticate|password|authorize|access_token|callback|openid|logout/i.test(
 					location.href,
-				) ||
-				document.querySelector(
-					"input[type=password],input[autocomplete=one-time-code]",
 				)
 			)
-				return "";
-			return title
-				? (document.title || "SDU").slice(0, 160)
-				: document.body?.innerText || "";
+				return { reason: "LOGIN" };
+			if (!document.body) return { reason: "NO_BODY" };
+			const fields = document.querySelectorAll(
+				'input[type=password],input[autocomplete~="one-time-code"]',
+			);
+			for (const field of fields) {
+				if (
+					field.getClientRects().length &&
+					getComputedStyle(field).visibility !== "hidden"
+				)
+					return { reason: "LOGIN_FORM" };
+			}
+			if (title) return { value: document.title.trim().slice(0, 160) || "SDU" };
+			return { value: document.body.innerText || "" };
 		}, title)
-		.catch(() => "");
+		.catch(() => ({ reason: "CONTEXT_CHANGED" }));
+}
+async function readFrame(frame, title) {
+	return (await inspectFrame(frame, title)).value || "";
 }
 export async function extract(page) {
 	if (!(await readFrame(page.mainFrame(), true))) return "";
@@ -318,28 +329,47 @@ export async function followStudyLink(page, id, diag = {}) {
 				.catch(() => {});
 			if (!status || child.url() === "about:blank") throw e;
 		}
-		stage = "RENDER";
+		stage = "WAIT_DOCUMENT";
+		// Allow the course shell to replace its document and attach content frames.
 		await child
-			.waitForLoadState("networkidle", { timeout: 2500 })
+			.waitForLoadState("networkidle", { timeout: 2000 })
 			.catch(() => {});
-		if (blocked || destination(child.url()) || status >= 400) throw Error();
-		await child
-			.waitForFunction(
-				() =>
-					document.body &&
-					(document.body.innerText.trim() || document.querySelector("iframe")),
-				null,
-				{ timeout: 6000 },
-			)
-			.catch(() => {});
-		if (
-			blocked ||
-			destination(child.url()) ||
-			status >= 400 ||
-			!(await readFrame(child.mainFrame(), true))
-		)
+		const deadline = Date.now() + 10000;
+		while (true) {
+			if (child.isClosed()) {
+				stage = "TAB_CLOSED";
+				throw Error();
+			}
+			if (blocked || status >= 400) throw Error();
+			const url = child.url();
+			if (url === "about:blank") stage = "BLANK_TAB";
+			else if (destination(url)) {
+				stage = destination(url);
+				throw Error();
+			} else {
+				const state = await inspectFrame(child.mainFrame(), true);
+				stage = state.reason || "EMPTY_DOCUMENT";
+				if (state.value) {
+					const ready = await child
+						.evaluate(() =>
+							Boolean(
+								document.body?.innerText?.trim() ||
+									document.querySelector("iframe,frame"),
+							),
+						)
+						.catch(() => false);
+					if (ready && child.url() === url) break;
+				}
+			}
+			if (Date.now() >= deadline) throw Error();
+			await new Promise((resolve) => setTimeout(resolve, 250));
+		}
+		stage = "ROUTE_CLEANUP";
+		await child.unrouteAll().catch(() => {});
+		if (blocked || status >= 400 || destination(child.url())) {
+			stage = "FINAL_URL_CHANGED";
 			throw Error();
-		await child.unrouteAll();
+		}
 		return child;
 	} catch (e) {
 		const url = child?.url() || "";
@@ -350,7 +380,19 @@ export async function followStudyLink(page, id, diag = {}) {
 			(e.name === "TimeoutError" ? "TIMEOUT" : "") ||
 			String(e.message).match(/net::(ERR_[A-Z_]+)/)?.[1] ||
 			stage;
-		if (child) await child.close().catch(() => {});
+		if (child && !child.isClosed()) {
+			if (
+				!blocked &&
+				status < 400 &&
+				!destination(url) &&
+				["EMPTY_DOCUMENT", "NO_BODY", "CONTEXT_CHANGED", "LOGIN_FORM"].includes(
+					reason,
+				)
+			) {
+				await child.unrouteAll().catch(() => {});
+				diag.kept = true;
+			} else await child.close().catch(() => {});
+		}
 		return fail(reason);
 	}
 }
@@ -389,8 +431,11 @@ server.tool(
 		return result(
 			target
 				? "Fane " + target.id + " — " + target.title
-				: "SDU_FOLLOW_V2: " +
+				: "SDU_FOLLOW_V3: " +
 						(diag.reason || "TAB_CHANGED") +
+						(diag.kept
+							? " (fanen er bevaret i Edge/Chrome til manuel kontrol)"
+							: "") +
 						". Report this code verbatim. Do not retry the same link. For STALE_LINK refresh sdu_links. For LOGIN ask the user to sign in manually.",
 		);
 	},
