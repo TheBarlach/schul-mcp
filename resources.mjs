@@ -44,37 +44,118 @@ export function fileURL(raw) {
 			))
 	);
 }
-export function resourcePage(raw) {
-	const u = safeURL(raw);
-	if (!u || u.origin !== sdu || u.hash) return false;
-	if (
-		!/^\/(?:LearningToolElement\/ViewLearningToolElement|CustomActivity\/CustomActivityOverview|File\/View|Assignment\/(?:ViewAssignment|Assignment|View|AssignmentOverview)|Course\/ViewCourseElement|ContentArea\/ContentArea|Resource\/View|Reports?\/(?:Overview|CourseReport)|Folder\/ViewFolder)\.aspx$/i.test(
-			u.pathname,
-		)
-	)
-		return false;
-	for (const [k, v] of u.searchParams) {
-		if (
-			/^(?:locationtype|type)$/i.test(k) &&
-			/^(course|folder|element|file|assignment)$/i.test(v)
-		)
-			continue;
-		if (
-			/^(?:isfolder|isplanner|inframe|showtitle|isembedded|ispreview)$/i.test(
-				k,
-			) &&
-			/^(true|false|1|0)$/i.test(v)
-		)
-			continue;
-		if (
-			!/^(?:[a-z]{0,40}id|version|page|locationtype|type|elementtype)$/i.test(
-				k,
-			) ||
-			!/^\d{1,15}$/.test(v)
-		)
-			return false;
+// Expose the shape of an unrecognised internal link, never its raw URL or values.
+export function routeShape(raw) {
+	try {
+		const u = new URL(raw);
+		if (u.origin !== sdu || u.username || u.password) return;
+		const name = (s) =>
+			/^[a-z][a-z_-]{0,46}(?:\.aspx|\.ashx)?$/i.test(s) &&
+			!/token|signature|secret|password|session|authorization|cookie|email/i.test(
+				s,
+			)
+				? s
+				: ":masked";
+		return {
+			path: u.pathname
+				.split("/")
+				.slice(0, 8)
+				.map((x) => (x ? name(x) : ""))
+				.join("/"),
+			keys: [...u.searchParams.keys()].slice(0, 18).map(name),
+			fragment: !!u.hash,
+		};
+	} catch {
+		return;
 	}
-	return true;
+}
+export function viewerTarget(raw, depth = 0) {
+	try {
+		const u = new URL(raw);
+		if (u.origin !== sdu || u.username || u.password || depth > 2) return;
+		if (u.pathname.toLowerCase() === "/contentarea/contentarea.aspx") {
+			const entries = [...u.searchParams];
+			const targets = entries.filter(([key]) => /^texturl$/i.test(key));
+			if (targets.length) {
+				if (targets.length !== 1 || u.hash) return;
+				if (
+					entries.some(
+						([key, value]) =>
+							!/^texturl$/i.test(key) &&
+							(!/^location(id|type)$/i.test(key) || !/^\d{1,15}$/.test(value)),
+					)
+				)
+					return;
+				const inner = new URL(targets[0][1], sdu + "/");
+				return viewerTarget(inner.href, depth + 1);
+			}
+		}
+		if (/^\/(?:main|index)\.aspx$/i.test(u.pathname)) {
+			const entries = [...u.searchParams];
+			if (entries.length !== 1 || !/^texturl$/i.test(entries[0][0])) return;
+			const inner = new URL(entries[0][1], sdu + "/");
+			return viewerTarget(inner.href, depth + 1);
+		}
+		if (
+			!/^\/(?:LearningToolElement\/(?:ViewLearningToolElement|View)|CustomActivity\/(?:CustomActivityOverview|ViewCustomActivity)|File\/(?:View|ViewFile)|Assignment\/(?:ViewAssignment|Assignment|View|AssignmentOverview)|Course\/(?:ViewCourseElement|Pages\/ViewCourseElement)|CourseElement\/ViewCourseElement|ContentArea\/ContentArea|Resource\/(?:View|ViewResource)|Reports?\/(?:Overview|CourseReport)|Folder\/ViewFolder|Page\/ViewPage|LearningPath\/ViewLearningPath|Test\/ViewTest)\.aspx$/i.test(
+				u.pathname,
+			) &&
+			!/^\/(?:courses?\/\d+\/)?(?:resources?|assignments?|tasks?|elements?)\/(?:view\/)?\d+\/?$/i.test(
+				u.pathname,
+			)
+		)
+			return;
+		if (
+			u.hash &&
+			!/^#(?:\d+|overview|resources|details|content|top)$/i.test(u.hash)
+		)
+			return;
+		// Only navigation hints are disposable. Unknown actions are rejected.
+		for (const k of [...u.searchParams.keys()]) {
+			if (/^(?:returnurl|backurl|referrer|referer|returnto|fromurl)$/i.test(k))
+				u.searchParams.delete(k);
+		}
+		if (!safeURL(u.href)) return;
+		for (const [k, v] of u.searchParams) {
+			if (
+				/^(?:locationtype|type|elementtype|from|source|view|viewmode|mode|context|origin)$/i.test(
+					k,
+				) &&
+				/^(course|folder|element|file|assignment|learningtoolelement|resources?|plans?|planner|dashboard|overview|view|read|default|details|contentarea|coursefolder|courseoverview)$/i.test(
+					v,
+				)
+			)
+				continue;
+			if (
+				/^(?:isfolder|isplanner|inframe|showtitle|isembedded|ispreview|fromfolder|fromplanner|fromcourse|fromplan|openinnewwindow|inpopup|isstandalone|isexternal|isreadonly|preview|readOnly|showbackbutton|useiframe|embedded|isfromfolder|showbreadcrumb|showbreadcrumbs|newwindow|isnewwindow|showmenu)$/i.test(
+					k,
+				) &&
+				/^(true|false|1|0)$/i.test(v)
+			)
+				continue;
+			if (
+				/^(?:[a-z_]{0,45}id|version|page|locationtype|type|elementtype|contexttype|viewmode|folder|position|index|timestamp)$/i.test(
+					k,
+				) &&
+				/^\d{1,15}$/.test(v)
+			)
+				continue;
+			if (
+				/^(?:element|resource|learningtool|course|assignment|learningtoolelement)id$/i.test(
+					k,
+				) &&
+				/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v)
+			)
+				continue;
+			return;
+		}
+		return u.href;
+	} catch {
+		return;
+	}
+}
+export function resourcePage(raw) {
+	return !!viewerTarget(raw);
 }
 export async function collect(page, readFrame, clean, studyUrl) {
 	if (!(await readFrame(page.mainFrame(), true))) return [];
@@ -130,6 +211,10 @@ export async function collect(page, readFrame, clean, studyUrl) {
 						.replace(/\s+/g, " ")
 						.slice(0, 200);
 					const raw =
+						(el.matches(
+							'a[href]:not([href^="#"]):not([href^="javascript:"])',
+						) &&
+							el.getAttribute("href")) ||
 						el.dataset.href ||
 						el.dataset.url ||
 						el.getAttribute("href") ||
@@ -156,7 +241,8 @@ export async function collect(page, readFrame, clean, studyUrl) {
 				return rows;
 			})
 			.catch(() => []);
-		for (const [label, href, tag, form] of rows) {
+		for (const [label, raw, tag, form] of rows) {
+			const href = viewerTarget(raw) || raw;
 			const isFile = fileURL(href);
 			const open =
 				href !== page.url() && (resourcePage(href) || studyUrl(href));
@@ -189,6 +275,7 @@ export async function collect(page, readFrame, clean, studyUrl) {
 					label: clean(label || "Embedded file"),
 					tag,
 					href: kind === "manual" ? null : href,
+					route: kind === "manual" ? routeShape(raw) : undefined,
 					reason:
 						kind !== "manual"
 							? undefined

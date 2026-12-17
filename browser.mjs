@@ -235,7 +235,8 @@ export async function studyLinks(page) {
 					]);
 			})
 			.catch(() => []);
-		for (const [href, label] of links) {
+		for (const [raw, label] of links) {
+			const href = viewerTarget(raw) || raw;
 			if (
 				!label ||
 				!(studyUrl(href) || resourcePage(href)) ||
@@ -448,7 +449,7 @@ server.tool(
 	},
 );
 
-import { collect, fileText, resourcePage } from "./resources.mjs";
+import { collect, fileText, resourcePage, viewerTarget } from "./resources.mjs";
 const resources = (page) => collect(page, readFrame, clean, studyUrl);
 server.tool(
 	"sdu_resources",
@@ -467,12 +468,13 @@ server.tool(
 				next: rows.length > offset + 60 ? offset + 60 : null,
 				resources: rows
 					.slice(offset, offset + 60)
-					.map(({ id, kind, label, tag, reason }) => ({
+					.map(({ id, kind, label, tag, reason, route }) => ({
 						id,
 						kind,
 						label,
 						tag,
 						reason,
+						route,
 					})),
 			}),
 		);
